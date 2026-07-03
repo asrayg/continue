@@ -1,0 +1,135 @@
+#!/usr/bin/env expect -f
+
+# codex-auto-continue
+#
+# A tiny opt-in wrapper for interactive AI agent CLIs.
+#
+# What problem this solves:
+#   Some agent CLIs stop after a token, usage, rate, or reset limit and ask the
+#   user to type the exact word "continue". If you know you always want to keep
+#   going in that situation, this wrapper can type "continue" for that one CLI
+#   session.
+#
+# What this does:
+#   1. Starts the agent command you give it.
+#   2. Watches the terminal output from that command.
+#   3. If the output looks like a reset/usage/token/rate-limit prompt asking for
+#      "continue", sends:
+#
+#        continue<Enter>
+#
+#   4. Keeps watching until the agent exits.
+#   5. Exits with the same exit code as the agent where possible.
+#
+# What this does not do:
+#   - It does not run by itself.
+#   - It does not affect every terminal.
+#   - It does not install a daemon or background process.
+#   - It does not change your agent's config.
+#   - It does not bypass provider limits.
+#   - It does not buy more tokens or reset quota.
+#   - It does not answer normal agent questions.
+#   - It does not type anything unless you start the agent through this wrapper.
+#
+# Safety model:
+#   This is deliberately opt-in. Use your agent normally when you want normal
+#   behavior. Use this wrapper only for sessions where you want automatic
+#   "continue" responses.
+#
+# Usage:
+#   ./codex-auto-continue codex
+#   ./codex-auto-continue claude
+#   ./codex-auto-continue agent
+#   ./codex-auto-continue agy
+#   ./codex-auto-continue kiro-cli
+#   ./codex-auto-continue my-agent-cli --flag value
+#
+# More examples:
+#   ./codex-auto-continue codex --model gpt-5
+#   ./codex-auto-continue claude
+#   ./codex-auto-continue agent
+#   ./codex-auto-continue agy
+#   ./codex-auto-continue kiro-cli
+#   ./codex-auto-continue opencode
+#   ./codex-auto-continue aider --model some-model
+#
+# If installed somewhere on PATH, you can omit "./":
+#   codex-auto-continue codex
+#
+# Requirements:
+#   - macOS or Unix-like shell
+#   - /usr/bin/env
+#   - expect
+#
+# macOS usually includes expect at:
+#   /usr/bin/expect
+#
+# The matching rules are intentionally simple. They look for output containing
+# words like:
+#   - reset
+#   - rate
+#   - usage
+#   - token
+#   - limit
+#   - continue
+#
+# If an agent uses very different wording, add another pattern in the expect
+# block below.
+
+set timeout -1
+match_max 20000
+
+# Require the user to explicitly name the command. This prevents accidentally
+# launching a default agent when the user only wanted help text.
+if {$argc == 0} {
+    puts stderr "Usage: codex-auto-continue <agent-command> \[args...\]"
+    puts stderr "Example: codex-auto-continue codex"
+    puts stderr "Example: codex-auto-continue claude"
+    puts stderr "Example: codex-auto-continue agent"
+    puts stderr "Example: codex-auto-continue agy"
+    puts stderr "Example: codex-auto-continue kiro-cli"
+    puts stderr "Example: codex-auto-continue my-agent-cli --flag value"
+    exit 64
+}
+
+# The first argument is the program to run.
+set command [lindex $argv 0]
+
+# Everything after the first argument is passed through to that program.
+set command_args [lrange $argv 1 end]
+
+# Start the agent inside a pseudo-terminal so interactive prompts still work.
+spawn -noecho {*}[list $command] {*}$command_args
+
+expect {
+    # Matches prompts where limit/reset/rate/token wording appears before
+    # "continue".
+    -re {(?i)(reset|rate|usage|token).{0,80}(limit).{0,120}(continue)} {
+        send -- "continue\r"
+        exp_continue
+    }
+
+    # Matches prompts where "continue" appears before limit/reset/rate/token
+    # wording.
+    -re {(?i)(continue).{0,120}(reset|rate|usage|token).{0,80}(limit)} {
+        send -- "continue\r"
+        exp_continue
+    }
+
+    # Matches simpler prompts like:
+    #   Type continue to keep going
+    #   Enter continue to resume
+    -re {(?i)(type|enter).{0,80}continue} {
+        send -- "continue\r"
+        exp_continue
+    }
+
+    # When the agent exits, return its exit status if expect can read one.
+    eof {
+        catch wait result
+        if {[llength $result] >= 4} {
+            exit [lindex $result 3]
+        }
+        exit 0
+    }
+}
